@@ -496,7 +496,8 @@
           <span>🪙</span>
           <span id="pointsDisplay">0</span>
         </div>
-        <button id="soundBtn" class="icon-btn">🔊</button>
+        <button id="soundBtn" class="icon-btn" title="音效">🔊</button>
+        <button id="voiceBtn" class="icon-btn" title="语音求饶">🗣️ 求饶</button>
         <button id="resetBtn" class="icon-btn">重置</button>
       </div>
     </header>
@@ -616,6 +617,7 @@
       const weaponTag = document.getElementById('weaponTag');
       const weaponGrid = document.getElementById('weaponGrid');
       const soundBtn = document.getElementById('soundBtn');
+      const voiceBtn = document.getElementById('voiceBtn');
       const resetBtn = document.getElementById('resetBtn');
       const btnSlapRight = document.getElementById('btnSlapRight');
       const btnSlapLeft = document.getElementById('btnSlapLeft');
@@ -713,16 +715,30 @@
       handImg.onload = () => { handLoaded = true; };
       handImg.src = REAL_HAND_URI;
 
-      // 12x12 elastic spring mesh
+      // 12x12 elastic spring mesh (with persistent swelling/crooked deformation)
       const GRID = 12;
       const VERTS = [];
       for (let j = 0; j <= GRID; j++) {
         for (let i = 0; i <= GRID; i++) {
           const u = i / GRID, v = j / GRID;
-          const mobility = Math.pow(Math.sin(u * Math.PI) * Math.sin(v * Math.PI), 0.45);
-          VERTS.push({ u, v, dx: 0, dy: 0, vx: 0, vy: 0, mobility });
+          const mobility = Math.pow(Math.sin(u * Math.PI) * Math.sin(v * Math.PI), 0.42);
+          VERTS.push({ u, v, dx: 0, dy: 0, vx: 0, vy: 0, swellX: 0, swellY: 0, mobility });
         }
       }
+
+      let voiceEnabled = true;
+      let lastSpeakTime = 0;
+      const BEG_VOICES = [
+        '啊！别打脸啊！',
+        '嗷！我错了！饶了我吧！',
+        '哎哟！再也不敢了！',
+        '别打了！我真的知道错了！',
+        '呜呜呜，脸都打歪了！',
+        '求求你停手吧！',
+        '啊——好痛！别打啦！',
+        '我发誓再也不出轨了！',
+        '饶命啊！肿成猪头了！'
+      ];
 
       const phys = {
         shake: 0,
@@ -778,6 +794,76 @@
         if (navigator.vibrate) {
           try { navigator.vibrate(pattern); } catch (_) {}
         }
+      }
+
+      // Formant-synthesized comical male yelp / scream ("嗷！/ 啊——！")
+      function playScreamSound(power, isHeavy) {
+        const ac = ensureAudio();
+        if (!ac) return;
+        const start = ac.currentTime + 0.055;
+        const dur = isHeavy ? 0.42 : 0.24 + Math.min(0.16, power * 0.08);
+
+        // Glottal sawtooth voice source with vibrato
+        const osc = ac.createOscillator();
+        osc.type = 'sawtooth';
+        const baseFreq = isHeavy ? 255 : 195 + Math.random() * 55;
+        osc.frequency.setValueAtTime(baseFreq * 0.85, start);
+        osc.frequency.exponentialRampToValueAtTime(baseFreq * (isHeavy ? 1.75 : 1.42), start + dur * 0.28);
+        osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.72, start + dur);
+
+        // Panicked vocal vibrato
+        const lfo = ac.createOscillator();
+        const lfoGain = ac.createGain();
+        lfo.frequency.setValueAtTime(16, start);
+        lfoGain.gain.setValueAtTime(14, start);
+        lfo.connect(lfoGain);
+        lfoGain.connect(osc.frequency);
+
+        // Dual vowel formant filters ("Ah / Ao")
+        const f1 = ac.createBiquadFilter();
+        f1.type = 'bandpass';
+        f1.frequency.setValueAtTime(760, start);
+        f1.frequency.exponentialRampToValueAtTime(520, start + dur);
+        f1.Q.setValueAtTime(4.5, start);
+
+        const f2 = ac.createBiquadFilter();
+        f2.type = 'bandpass';
+        f2.frequency.setValueAtTime(1280, start);
+        f2.frequency.exponentialRampToValueAtTime(920, start + dur);
+        f2.Q.setValueAtTime(5.0, start);
+
+        const master = ac.createGain();
+        master.gain.setValueAtTime(0.001, start);
+        master.gain.linearRampToValueAtTime(0.24 * Math.min(1.3, power), start + 0.035);
+        master.gain.exponentialRampToValueAtTime(0.001, start + dur);
+
+        osc.connect(f1);
+        osc.connect(f2);
+        f1.connect(master);
+        f2.connect(master);
+        master.connect(ac.destination);
+
+        osc.start(start);
+        lfo.start(start);
+        osc.stop(start + dur + 0.02);
+        lfo.stop(start + dur + 0.02);
+      }
+
+      // Spoken Chinese begging via built-in Web Speech API (zero external server)
+      function speakBegging(line, force) {
+        if (!voiceEnabled || !soundEnabled || !('speechSynthesis' in window)) return;
+        const now = performance.now();
+        if (!force && now - lastSpeakTime < 1450) return;
+        lastSpeakTime = now;
+        try {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(line);
+          utter.lang = 'zh-CN';
+          utter.rate = 1.28 + Math.random() * 0.2;
+          utter.pitch = 1.15 + Math.random() * 0.28;
+          utter.volume = 0.95;
+          window.speechSynthesis.speak(utter);
+        } catch (_) {}
       }
 
       function playWeaponSound(type, power) {
@@ -878,7 +964,7 @@
         lastDir = dir;
         totalSlaps += 1;
 
-        const power = Math.min(1.85, Math.max(0.62, rawPower * weapon.powerMult));
+        const power = Math.min(1.85, Math.max(0.65, rawPower * weapon.powerMult));
         const isCrit = rawPower > 1.08 || (combo > 0 && combo % 5 === 0);
 
         const comboBonus = Math.min(2.5, 1 + (combo - 1) * 0.12);
@@ -886,36 +972,49 @@
         points += earned;
         relief = Math.min(100, relief + Math.round(2.5 + power * 3.5));
 
-        // Mobile haptic feedback!
+        // Mobile haptic feedback
         if (weapon.id === 'pan') vibrate([35, 20, 50]);
         else if (isCrit) vibrate([28, 15, 25]);
         else vibrate(20);
 
-        // Elastic mesh impulse
-        const hitU = Math.max(0.15, Math.min(0.85, (px - rect.x) / rect.size));
-        const hitV = Math.max(0.15, Math.min(0.85, (py - rect.y) / rect.size));
-        const sigma = 0.28;
-        const force = 540 * power * photoFit.elasticity;
+        // Dramatic elastic slap deformation + persistent cheek swelling / crooked distortion!
+        const hitU = Math.max(0.18, Math.min(0.82, (px - rect.x) / rect.size));
+        const hitV = Math.max(0.18, Math.min(0.82, (py - rect.y) / rect.size));
+        const sigma = 0.27;
+        const force = 780 * power * photoFit.elasticity;
+        const cheekCenterU = dir > 0 ? 0.36 : 0.64;
+        const cheekCenterV = 0.52;
 
         for (let idx = 0; idx < VERTS.length; idx++) {
           const v = VERTS[idx];
           const du = v.u - hitU, dv = v.v - hitV;
           const falloff = Math.exp(-(du * du + dv * dv) / (2 * sigma * sigma));
-          v.vx += (dir * force * falloff + dir * 135 * power) * v.mobility;
-          v.vy += (-force * 0.14 + dv * force * 0.35) * falloff * v.mobility;
+          // Strong directional whip + jaw twist
+          const twist = (v.v - 0.45) * dir * 260 * power;
+          v.vx += (dir * force * falloff + dir * 210 * power + twist) * v.mobility;
+          v.vy += (-force * 0.18 + dv * force * 0.48) * falloff * v.mobility;
+
+          // Build up visible swollen cheek bulge & crooked mouth/face distortion!
+          const cu = v.u - cheekCenterU, cv = v.v - cheekCenterV;
+          const cDist = Math.hypot(cu, cv) || 0.001;
+          const cFalloff = Math.exp(-(cDist * cDist) / (2 * 0.19 * 0.19));
+          // Radial outward puff + sideways crooked push
+          const puff = 10.5 * power * photoFit.elasticity * cFalloff * v.mobility;
+          v.swellX = Math.max(-28, Math.min(28, v.swellX + (cu / cDist) * puff + dir * 3.8 * power * cFalloff * v.mobility));
+          v.swellY = Math.max(-24, Math.min(24, v.swellY + (cv / cDist) * puff * 0.9 + 2.2 * power * cFalloff * v.mobility));
         }
 
-        if (dir > 0) phys.cheekL = Math.min(1, phys.cheekL + 0.34 * power);
-        else phys.cheekR = Math.min(1, phys.cheekR + 0.34 * power);
+        if (dir > 0) phys.cheekL = Math.min(1, phys.cheekL + 0.36 * power);
+        else phys.cheekR = Math.min(1, phys.cheekR + 0.36 * power);
 
-        phys.impactFlash = isCrit ? 1.0 : 0.65;
+        phys.impactFlash = isCrit ? 1.0 : 0.68;
         if (weapon.id === 'pan') {
-          phys.shake = 12;
-          phys.dizzyTimer = Math.min(4.5, phys.dizzyTimer + 2.2);
+          phys.shake = 14;
+          phys.dizzyTimer = Math.min(4.5, phys.dizzyTimer + 2.4);
         } else if (isCrit) {
-          phys.shake = 5.5;
+          phys.shake = 7;
         }
-        if (combo >= 5 || power >= 1.35) phys.dizzyTimer = Math.min(4.5, phys.dizzyTimer + 1.3);
+        if (combo >= 5 || power >= 1.35) phys.dizzyTimer = Math.min(4.5, phys.dizzyTimer + 1.4);
 
         pointer.slapSnap = 1.0;
         pointer.facing = dir;
@@ -925,13 +1024,21 @@
           phys.autoHand.dir = dir;
         }
 
-        if ((weapon.id === 'pan' || weapon.id === 'fish' || weapon.id === 'slipper') && Math.random() < 0.38) {
+        if ((weapon.id === 'pan' || weapon.id === 'fish' || weapon.id === 'slipper') && Math.random() < 0.4) {
           bubble.text = DIALOGUE.heavyWeapon[Math.floor(Math.random() * DIALOGUE.heavyWeapon.length)];
         } else {
           bubble.text = pickLine('hit');
         }
-        bubble.timer = 2.2;
-        bubble.scale = 1.15;
+        bubble.timer = 2.4;
+        bubble.scale = 1.18;
+
+        // Synthesized comical scream + spoken Chinese begging!
+        playWeaponSound(weapon.sound, power);
+        playScreamSound(power, weapon.id === 'pan' || isCrit);
+        const begText = Math.random() < 0.55
+          ? bubble.text
+          : BEG_VOICES[Math.floor(Math.random() * BEG_VOICES.length)];
+        speakBegging(begText, weapon.id === 'pan' || isCrit);
 
         const wordList = isCrit ? weapon.critWords : weapon.words;
         popups.push({
@@ -974,7 +1081,6 @@
           });
         }
 
-        playWeaponSound(weapon.sound, power);
         updateHUD();
         renderWeaponShop();
       }
@@ -1140,12 +1246,20 @@
       soundBtn.addEventListener('click', () => {
         soundEnabled = !soundEnabled;
         soundBtn.textContent = soundEnabled ? '🔊' : '🔇';
+        if (!soundEnabled && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+      });
+
+      voiceBtn.addEventListener('click', () => {
+        voiceEnabled = !voiceEnabled;
+        voiceBtn.textContent = voiceEnabled ? '🗣️ 求饶' : '🤐 闭嘴';
+        if (!voiceEnabled && 'speechSynthesis' in window) window.speechSynthesis.cancel();
       });
 
       resetBtn.addEventListener('click', () => {
         totalSlaps = 0; combo = 0; relief = 0;
         phys.cheekL = 0; phys.cheekR = 0; phys.dizzyTimer = 0;
-        for (const v of VERTS) { v.dx = v.dy = v.vx = v.vy = 0; }
+        for (const v of VERTS) { v.dx = v.dy = v.vx = v.vy = v.swellX = v.swellY = 0; }
+        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
         bubble.text = pickLine('idle'); bubble.timer = 3.5;
         updateHUD();
       });
@@ -1468,24 +1582,28 @@
         lastTime = now;
         const t = now / 1000;
 
-        const kRest = 240, kNeighbor = 95, damping = 11.5, stride = GRID + 1;
+        const kRest = 145, kNeighbor = 85, damping = 7.8, stride = GRID + 1;
         for (let j = 0; j <= GRID; j++) {
           for (let i = 0; i <= GRID; i++) {
             const v = VERTS[j * stride + i];
             if (v.mobility <= 0.001) continue;
-            let fx = -kRest * v.dx - damping * v.vx;
-            let fy = -kRest * v.dy - damping * v.vy;
-            if (i > 0) { const nb = VERTS[j * stride + i - 1]; fx += (nb.dx - v.dx) * kNeighbor; fy += (nb.dy - v.dy) * kNeighbor; }
-            if (i < GRID) { const nb = VERTS[j * stride + i + 1]; fx += (nb.dx - v.dx) * kNeighbor; fy += (nb.dy - v.dy) * kNeighbor; }
-            if (j > 0) { const nb = VERTS[(j - 1) * stride + i]; fx += (nb.dx - v.dx) * kNeighbor; fy += (nb.dy - v.dy) * kNeighbor; }
-            if (j < GRID) { const nb = VERTS[(j + 1) * stride + i]; fx += (nb.dx - v.dx) * kNeighbor; fy += (nb.dy - v.dy) * kNeighbor; }
+            // Spring toward swollen/crooked target (swellX, swellY) so face stays visibly deformed after hits!
+            let fx = -kRest * (v.dx - v.swellX) - damping * v.vx;
+            let fy = -kRest * (v.dy - v.swellY) - damping * v.vy;
+            if (i > 0) { const nb = VERTS[j * stride + i - 1]; fx += ((nb.dx - nb.swellX) - (v.dx - v.swellX)) * kNeighbor; fy += ((nb.dy - nb.swellY) - (v.dy - v.swellY)) * kNeighbor; }
+            if (i < GRID) { const nb = VERTS[j * stride + i + 1]; fx += ((nb.dx - nb.swellX) - (v.dx - v.swellX)) * kNeighbor; fy += ((nb.dy - nb.swellY) - (v.dy - v.swellY)) * kNeighbor; }
+            if (j > 0) { const nb = VERTS[(j - 1) * stride + i]; fx += ((nb.dx - nb.swellX) - (v.dx - v.swellX)) * kNeighbor; fy += ((nb.dy - nb.swellY) - (v.dy - v.swellY)) * kNeighbor; }
+            if (j < GRID) { const nb = VERTS[(j + 1) * stride + i]; fx += ((nb.dx - nb.swellX) - (v.dx - v.swellX)) * kNeighbor; fy += ((nb.dy - nb.swellY) - (v.dy - v.swellY)) * kNeighbor; }
             v.vx += fx * dt; v.vy += fy * dt;
           }
         }
+        const swellDecay = Math.exp(-dt * 0.14);
         for (let idx = 0; idx < VERTS.length; idx++) {
           const v = VERTS[idx];
-          v.dx = Math.max(-55, Math.min(55, v.dx + v.vx * dt));
-          v.dy = Math.max(-55, Math.min(55, v.dy + v.vy * dt));
+          v.dx = Math.max(-88, Math.min(88, v.dx + v.vx * dt));
+          v.dy = Math.max(-88, Math.min(88, v.dy + v.vy * dt));
+          v.swellX *= swellDecay;
+          v.swellY *= swellDecay;
         }
 
         phys.shake = Math.max(0, phys.shake - dt * 36);
